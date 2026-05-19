@@ -47,8 +47,10 @@ export async function POST() {
   }
 
   try {
+    // GA Realtime API: POST /v1/realtime/client_secrets
+    // https://platform.openai.com/docs/api-reference/realtime-sessions/create-realtime-client-secret
     const res = await fetch(
-      "https://api.openai.com/v1/realtime/sessions",
+      "https://api.openai.com/v1/realtime/client_secrets",
       {
         method: "POST",
         headers: {
@@ -56,16 +58,24 @@ export async function POST() {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "gpt-4o-realtime-preview-2024-12-17",
-          voice: "shimmer",
-          modalities: ["audio", "text"],
-          instructions: SYSTEM_INSTRUCTIONS,
-          input_audio_transcription: { model: "whisper-1" },
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.5,
-            prefix_padding_ms: 300,
-            silence_duration_ms: 700,
+          session: {
+            type: "realtime",
+            model: "gpt-realtime",
+            instructions: SYSTEM_INSTRUCTIONS,
+            audio: {
+              input: {
+                transcription: { model: "whisper-1" },
+                turn_detection: {
+                  type: "server_vad",
+                  threshold: 0.5,
+                  prefix_padding_ms: 300,
+                  silence_duration_ms: 700,
+                },
+              },
+              output: {
+                voice: "marin",
+              },
+            },
           },
         }),
       },

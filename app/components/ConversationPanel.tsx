@@ -22,8 +22,9 @@ type ConnState =
   | "ended"
   | "error";
 
-const REALTIME_URL =
-  "https://api.openai.com/v1/realtime?model=gpt-4o-realtime-preview-2024-12-17";
+// GA Realtime API: SDP exchange endpoint (the model is set in the session
+// config when the ephemeral client_secret is minted).
+const REALTIME_URL = "https://api.openai.com/v1/realtime/calls";
 
 export default function ConversationPanel() {
   const [conn, setConn] = useState<ConnState>("idle");
@@ -76,75 +77,99 @@ export default function ConversationPanel() {
   }, [turns]);
 
   const handleEvent = useCallback((evt: { type: string; [k: string]: unknown }) => {
-    switch (evt.type) {
-      case "input_audio_buffer.speech_started":
-        setCatState("listening");
-        break;
-      case "input_audio_buffer.speech_stopped":
-        setCatState("thinking");
-        break;
-      case "response.audio.delta":
-        setCatState("speaking");
-        break;
-      case "response.audio.done":
-      case "response.done":
-        setCatState("listening");
-        break;
-      case "response.audio_transcript.delta": {
-        const delta = (evt as { delta?: string }).delta ?? "";
-        const itemId = (evt as { item_id?: string }).item_id ?? "cat-current";
-        setTurns((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && last.id === itemId && last.role === "cat") {
-            return [
-              ...prev.slice(0, -1),
-              { ...last, text: last.text + delta, partial: true },
-            ];
-          }
+    const t = evt.type;
+
+    // Mic / VAD signals
+    if (t === "input_audio_buffer.speech_started") {
+      setCatState("listening");
+      return;
+    }
+    if (t === "input_audio_buffer.speech_stopped") {
+      setCatState("thinking");
+      return;
+    }
+
+    // Cat is speaking (audio chunks streaming). GA uses output_audio.*; beta
+    // used audio.*. Accept both.
+    if (t === "response.output_audio.delta" || t === "response.audio.delta") {
+      setCatState("speaking");
+      return;
+    }
+    if (
+      t === "response.output_audio.done" ||
+      t === "response.audio.done" ||
+      t === "response.done"
+    ) {
+      setCatState("listening");
+      // fall through — response.done has no transcript fields
+      if (t === "response.done") return;
+      return;
+    }
+
+    // Streaming transcript of what the cat is saying
+    if (
+      t === "response.output_audio_transcript.delta" ||
+      t === "response.audio_transcript.delta"
+    ) {
+      const delta = (evt as { delta?: string }).delta ?? "";
+      const itemId = (evt as { item_id?: string }).item_id ?? "cat-current";
+      setTurns((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.id === itemId && last.role === "cat") {
           return [
-            ...prev,
-            { id: itemId, role: "cat", text: delta, partial: true },
+            ...prev.slice(0, -1),
+            { ...last, text: last.text + delta, partial: true },
           ];
-        });
-        break;
-      }
-      case "response.audio_transcript.done": {
-        const itemId = (evt as { item_id?: string }).item_id ?? "cat-current";
-        const transcript = (evt as { transcript?: string }).transcript ?? "";
-        setTurns((prev) => {
-          const idx = prev.findIndex((t) => t.id === itemId);
-          if (idx >= 0) {
-            const next = prev.slice();
-            next[idx] = { ...next[idx], text: transcript, partial: false };
-            return next;
-          }
-          return [
-            ...prev,
-            { id: itemId, role: "cat", text: transcript, partial: false },
-          ];
-        });
-        break;
-      }
-      case "conversation.item.input_audio_transcription.completed": {
-        const itemId =
-          (evt as { item_id?: string }).item_id ?? `you-${Date.now()}`;
-        const transcript = (evt as { transcript?: string }).transcript ?? "";
-        if (!transcript.trim()) return;
-        setTurns((prev) => {
-          if (prev.some((t) => t.id === itemId)) return prev;
-          return [
-            ...prev,
-            { id: itemId, role: "you", text: transcript, partial: false },
-          ];
-        });
-        break;
-      }
-      case "error": {
-        const msg =
-          (evt as { error?: { message?: string } }).error?.message ?? "Unknown error";
-        setError(msg);
-        break;
-      }
+        }
+        return [
+          ...prev,
+          { id: itemId, role: "cat", text: delta, partial: true },
+        ];
+      });
+      return;
+    }
+    if (
+      t === "response.output_audio_transcript.done" ||
+      t === "response.audio_transcript.done"
+    ) {
+      const itemId = (evt as { item_id?: string }).item_id ?? "cat-current";
+      const transcript = (evt as { transcript?: string }).transcript ?? "";
+      setTurns((prev) => {
+        const idx = prev.findIndex((x) => x.id === itemId);
+        if (idx >= 0) {
+          const next = prev.slice();
+          next[idx] = { ...next[idx], text: transcript, partial: false };
+          return next;
+        }
+        return [
+          ...prev,
+          { id: itemId, role: "cat", text: transcript, partial: false },
+        ];
+      });
+      return;
+    }
+
+    // Transcribed user audio
+    if (t === "conversation.item.input_audio_transcription.completed") {
+      const itemId =
+        (evt as { item_id?: string }).item_id ?? `you-${Date.now()}`;
+      const transcript = (evt as { transcript?: string }).transcript ?? "";
+      if (!transcript.trim()) return;
+      setTurns((prev) => {
+        if (prev.some((x) => x.id === itemId)) return prev;
+        return [
+          ...prev,
+          { id: itemId, role: "you", text: transcript, partial: false },
+        ];
+      });
+      return;
+    }
+
+    if (t === "error") {
+      const msg =
+        (evt as { error?: { message?: string } }).error?.message ??
+        "Unknown error";
+      setError(msg);
     }
   }, []);
 
@@ -167,8 +192,12 @@ export default function ConversationPanel() {
         );
       }
       const session = await tokenRes.json();
+      // GA shape returns { value: "ek_..." } directly. Beta shape was
+      // { client_secret: { value: "..." } }. Support both, just in case.
       const ephemeralKey: string | undefined =
-        session?.client_secret?.value ?? session?.client_secret;
+        session?.value ??
+        session?.client_secret?.value ??
+        session?.client_secret;
       if (!ephemeralKey) throw new Error("No ephemeral key in session response.");
 
       // 2. PeerConnection

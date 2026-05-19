@@ -238,7 +238,8 @@ export default function ConversationPanel() {
           JSON.stringify({
             type: "response.create",
             response: {
-              modalities: ["audio", "text"],
+              // GA renamed `modalities` → `output_modalities`.
+              output_modalities: ["audio"],
               instructions:
                 "Greet the learner warmly in English (1 short sentence) and ask one simple opener question, like 'How are you today?' or 'What did you do today?'. Keep it under 10 words.",
             },
